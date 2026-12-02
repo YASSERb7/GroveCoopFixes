@@ -1,0 +1,27 @@
+{
+  // Grove Coop Fixes - server settings. Restart the server after changing (LeavePenalty and CancelRaid are also
+  // picked up while it runs).
+
+  // Master switch of the server part: REJOIN / LEAVE rules, save rescue and CANCEL RAID.
+  "Enabled": true,
+
+  // LEAVE of an unfinished raid (after a crash or closing the game in a raid) costs the same as dying in it, like live
+  // Tarkov (secure container, armband, melee and special slots are kept). false = the gear from before the raid is kept.
+  "LeavePenalty": true,
+
+  // CANCEL RAID button while a raid loads (before START): sends everyone back to the menu, nothing lost.
+  "CancelRaid": true,
+
+  // Minutes a player's game has to send its own copy of a raid end the server could not read (save rescue).
+  "SaveRescueMinutes": 10,
+
+  // Minutes a REJOIN may take from the click until the player is back in the raid.
+  "RejoinTicketMinutes": 10,
+
+  // Profile copies kept in user/grove-coop-fixes/backups (one is made before every LEAVE penalty).
+  "BackupsToKeep": 60,
+
+  // 0 = a raid counts as entered when the player's game says so (recommended).
+  // A number = also after this many minutes without a raid end (for players without the client plugin).
+  "MinutesUntilEntered": 0
+}
