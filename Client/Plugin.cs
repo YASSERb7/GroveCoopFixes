@@ -22,7 +22,7 @@ namespace GroveCoopFixes
     [BepInDependency("com.vektys.raidrecovery", BepInDependency.DependencyFlags.SoftDependency)]
     public class Plugin : BaseUnityPlugin
     {
-        public const string Guid = "com.grovecoopfixes.client";
+        public const string Guid = "com.grovecoopfixes";
         public const string ModName = "Grove Coop Fixes";
         public const string ModVersion = "1.0.0";
 

@@ -26,7 +26,7 @@ namespace GroveCoopFixes.Server;
 
 public record ModMetadata : IModMetadata
 {
-    public string ModGuid { get; init; } = "com.grovecoopfixes.server";
+    public string ModGuid { get; init; } = "com.grovecoopfixes";
     public string Name { get; init; } = "Grove Coop Fixes";
     public string Author { get; init; } = "Grove of Tarkov";
     public List<string> Contributors { get; init; }
