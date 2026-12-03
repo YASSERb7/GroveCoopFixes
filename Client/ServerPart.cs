@@ -14,7 +14,7 @@ namespace GroveCoopFixes
     internal static class ServerPart
     {
         internal const string Route = "/grove-coop-fixes/";
-        private const string ServerGuid = "com.grovecoopfixes";
+        private const string ServerGuid = "com.grovecoopfixes.common";
 
         private static volatile int _state;          // 0 = not known yet, 1 = installed, 2 = not installed (final for this session)
         private static volatile bool _checking;

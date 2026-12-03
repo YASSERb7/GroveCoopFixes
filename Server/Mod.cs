@@ -26,7 +26,7 @@ namespace GroveCoopFixes.Server;
 
 public record ModMetadata : IModMetadata
 {
-    public string ModGuid { get; init; } = "com.grovecoopfixes";
+    public string ModGuid { get; init; } = "com.grovecoopfixes.common";
     public string Name { get; init; } = "Grove Coop Fixes";
     public string Author { get; init; } = "Grove of Tarkov";
     public List<string> Contributors { get; init; }
@@ -161,7 +161,7 @@ public class CoopFixes(
         Directory.CreateDirectory(Dir);
         lock (_gate) Load();
 
-        var harmony = new Harmony("com.grovecoopfixes.server");
+        var harmony = new Harmony("com.grovecoopfixes.common");
         var ok = Patch(harmony, typeof(MatchCallbacks), "StartLocalRaidAsync", nameof(StartLocalRaidPrefix))
                  & Patch(harmony, typeof(MatchCallbacks), "EndLocalRaidAsync", nameof(EndLocalRaidPrefix))
                  & Patch(harmony, typeof(GameCallbacks), "GameStart", nameof(GameStartPrefix))
