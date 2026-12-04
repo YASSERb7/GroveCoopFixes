@@ -14,7 +14,7 @@ namespace GroveCoopFixes
     internal static class ServerPart
     {
         internal const string Route = "/grove-coop-fixes/";
-        private const string ServerGuid = "com.grovecoopfixes.server";
+        private static readonly string[] ServerGuids = { "com.grovecoopfixes.common", "com.grovecoopfixes.server" };   // 1.1.0+, 1.0.0
 
         private static volatile int _state;          // 0 = not known yet, 1 = installed, 2 = not installed (final for this session)
         private static volatile bool _checking;
@@ -81,7 +81,8 @@ namespace GroveCoopFixes
                 if (!(list["Response"] is JObject mods)) return null;
                 foreach (var mod in mods.Properties())
                 {
-                    if (string.Equals(mod.Value?.Value<string>("ModGuid"), ServerGuid, StringComparison.OrdinalIgnoreCase)) return true;
+                    var id = mod.Value?.Value<string>("ModGuid");
+                    foreach (var g in ServerGuids) if (string.Equals(id, g, StringComparison.OrdinalIgnoreCase)) return true;
                 }
                 return false;
             }

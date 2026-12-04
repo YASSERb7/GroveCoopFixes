@@ -27,7 +27,10 @@ namespace GroveCoopFixes
     [BepInDependency("com.vektys.raidrecovery", BepInDependency.DependencyFlags.SoftDependency)]
     public class Plugin : BaseUnityPlugin
     {
-        public const string Guid = "com.grovecoopfixes.client";
+        // The id registered for the mod on the SPT Forge (client and server part use the same one since 1.1.0;
+        // before: com.grovecoopfixes.client / com.grovecoopfixes.server).
+        public const string Guid = "com.grovecoopfixes.common";
+        private const string OldGuid = "com.grovecoopfixes.client";
         public const string ModName = "Grove Coop Fixes";
         public const string ModVersion = "1.1.0";
 
@@ -42,10 +45,28 @@ namespace GroveCoopFixes
         private readonly List<string> _off = new List<string>();
         private bool _active;
 
+        // 1.0.0 kept its settings in com.grovecoopfixes.client.cfg: carry them over once, so nobody loses them.
+        private void KeepOldSettings()
+        {
+            try
+            {
+                var old = System.IO.Path.Combine(BepInEx.Paths.ConfigPath, OldGuid + ".cfg");
+                if (!System.IO.File.Exists(old) || System.IO.File.Exists(Config.ConfigFilePath)) return;
+                System.IO.File.Copy(old, Config.ConfigFilePath);
+                Config.Reload();
+                Log.LogInfo("Settings of the older version carried over (" + OldGuid + ".cfg).");
+            }
+            catch (Exception ex)
+            {
+                Log.LogWarning("Older settings not carried over (defaults used): " + ex.Message);
+            }
+        }
+
         private void Awake()
         {
             Instance = this;
             Log = Logger;
+            KeepOldSettings();
             try
             {
                 Start0();
