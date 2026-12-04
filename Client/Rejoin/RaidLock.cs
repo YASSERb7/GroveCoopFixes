@@ -51,7 +51,6 @@ namespace GroveCoopFixes
         private float _stepSince;
         private JObject _lock;
         private ReconnectionScreen.ReconnectionScreenController _screen;
-        private bool _rejoinImpossible;
         private float _fixTextAt;
         private float _nextWatch;
         private float _nextPoll;
@@ -98,7 +97,6 @@ namespace GroveCoopFixes
             SetStep(Step.Idle);
             _lock = null;
             _screen = null;
-            _rejoinImpossible = false;
             if (!ServerPart.Available) return;
 
             var isHost = FikaBackendUtils.IsServer;
@@ -191,7 +189,9 @@ namespace GroveCoopFixes
             }
 
             _lock = status;
-            _rejoinImpossible = false;
+            _live = Live.Checking;
+            _liveAt = -1f;
+            _nextLive = 0f;
             Plugin.Log.LogWarning($"Unfinished raid: {Str("map")} as {Str("side")}, started {Str("startedAt")} (own PC: {_lock.Value<bool?>("isHost")}, headless: {_lock.Value<bool?>("hostIsHeadless")}).");
 
             if (status.Value<bool?>("free") == true)
@@ -203,6 +203,12 @@ namespace GroveCoopFixes
             }
 
             ShowLockScreen();
+            if (ForceRejoin.TakeAutoRejoin())
+            {
+                _autoRejoinAt = Time.unscaledTime + 1.5f;
+                Notify($"FORCE REJOIN: joining your raid on {MapName()} again...");
+                return;
+            }
             Notify(Penalty()
                 ? $"Your raid on {MapName()} did not end. REJOIN it, or LEAVE it and lose your gear like dying (secure container kept)."
                 : $"Your raid on {MapName()} did not end. REJOIN it, or LEAVE it (you keep the gear you had before it).");
@@ -263,7 +269,11 @@ namespace GroveCoopFixes
                     var current = text.text ?? "";
                     if (WarningWords.Any(w => current.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0)) text.text = Penalty() ? PenaltyText : NoPenaltyText;
                 }
-                if (_rejoinImpossible && view._reconnectButton != null) view._reconnectButton.Interactable = false;
+                // REJOIN always stays clickable: the host may come back any time (the status panel says when it is worth it).
+                if (view._reconnectButton != null) view._reconnectButton.Interactable = true;
+                // the game's button words (RECONNECT / CONFIRM LEAVE) -> the words of our text and the mod page
+                ButtonWord(view._reconnectButton, "REJOIN");
+                ButtonWord(view._exitButton, "LEAVE");
             }
             catch (Exception ex)
             {
@@ -271,15 +281,178 @@ namespace GroveCoopFixes
             }
         }
 
+        private static void ButtonWord(DefaultUIButton button, string word)
+        {
+            try
+            {
+                if (button == null) return;
+                var label = AccessTools.Field(typeof(DefaultUIButton), "_headerLabel")?.GetValue(button) as TMP_Text;
+                if (label != null && label.text == word) return;
+                button.SetRawText(word, label != null ? (int)label.fontSize : 36);
+            }
+            catch
+            {
+                // the game's own words stay
+            }
+        }
+
+        // ---------------- live status of the unfinished raid (panel on the REJOIN / LEAVE screen) ----------------
+        private enum Live { Checking, Running, Loading, NotRunning, NotListed, Dead, OwnRaid, NoServer }
+        private Live _live = Live.Checking;
+        private float _liveAt = -1f, _nextLive, _autoRejoinAt = -1f;
+        private volatile bool _liveBusy;
+        private GUIStyle _lTitle, _lText, _lSmall;
+        private static Texture2D _lPx;
+
+        private void PollLive()
+        {
+            if (_lock == null || _liveBusy) return;
+            if (_lock.Value<bool?>("isHost") == true) { SetLive(Live.OwnRaid); return; }
+            var hostId = Str("hostId");
+            RaidSettings settings;
+            string profileId;
+            try
+            {
+                var app = ClientAppUtils.GetMainApp();
+                var location = FindLocation(app?.Session, Str("map"));
+                if (app == null || location == null || string.IsNullOrEmpty(hostId)) { SetLive(Live.NotRunning); return; }
+                settings = app._raidSettings;
+                settings.Side = IsScav() ? ESideType.Savage : ESideType.Pmc;
+                settings.SelectedLocation = location;
+                profileId = FikaBackendUtils.Profile?.ProfileId ?? app.Session.Profile.Id;
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogInfo("Raid status check skipped: " + ex.Message);
+                return;
+            }
+            _liveBusy = true;
+            Task.Run(() =>
+            {
+                Live state;
+                try
+                {
+                    var found = (FikaRequestHandler.LocationRaids(settings) ?? Array.Empty<LobbyEntry>()).Where(r => r.ServerId == hostId).ToArray();
+                    var raid = found.Length > 0 ? found[0] : default;
+                    if (found.Length == 0) state = Live.NotRunning;
+                    else if (raid.Players == null || !raid.Players.TryGetValue(profileId, out var dead)) state = Live.NotListed;
+                    else if (dead) state = Live.Dead;
+                    else state = raid.Status == LobbyEntry.ELobbyStatus.IN_GAME ? Live.Running : Live.Loading;
+                }
+                catch
+                {
+                    state = Live.NoServer;
+                }
+                _main.Enqueue(() => { SetLive(state); _liveBusy = false; });
+            });
+        }
+
+        private void SetLive(Live state)
+        {
+            if (state != _live) Plugin.Log.LogInfo($"Unfinished raid status: {_live} -> {state}.");
+            _live = state;
+            _liveAt = Time.unscaledTime;
+        }
+
+        private void OnGUI()
+        {
+            if (_step != Step.Showing || _lock == null || InRaidOrLoading()) return;
+            try
+            {
+                var k = Mathf.Clamp(UnityEngine.Screen.height / 1080f, 0.7f, 2f);
+                if (_lTitle == null || _lPx == null)
+                {
+                    _lPx = new Texture2D(1, 1) { hideFlags = HideFlags.HideAndDontSave };
+                    _lPx.SetPixel(0, 0, Color.white);
+                    _lPx.Apply();
+                    _lTitle = new GUIStyle(GUI.skin.label) { fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleLeft };
+                    _lText = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.UpperLeft, wordWrap = true };
+                    _lSmall = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleRight };
+                }
+                _lTitle.fontSize = Mathf.RoundToInt(21 * k);
+                _lText.fontSize = Mathf.RoundToInt(15 * k);
+                _lSmall.fontSize = Mathf.RoundToInt(12 * k);
+
+                Color c;
+                string title, text;
+                var free = !Penalty();
+                switch (_live)
+                {
+                    case Live.Running:
+                        c = new Color(0.30f, 0.80f, 0.36f, 1f);
+                        title = "RAID RUNNING - READY TO REJOIN";
+                        text = "The host's raid is running and your character is waiting in it. Press REJOIN.";
+                        break;
+                    case Live.Loading:
+                        c = new Color(0.95f, 0.72f, 0.25f, 1f);
+                        title = "RAID LOADING";
+                        text = "The host's raid is starting up. Press REJOIN in a moment.";
+                        break;
+                    case Live.Dead:
+                        c = new Color(0.55f, 0.55f, 0.55f, 1f);
+                        title = "NOTHING TO REJOIN";
+                        text = "Your character died in that raid while you were away. LEAVE to go back to the menu.";
+                        break;
+                    case Live.OwnRaid:
+                        c = new Color(0.55f, 0.55f, 0.55f, 1f);
+                        title = "THIS RAID RAN ON YOUR PC";
+                        text = "It closed with your game, so it can't be rejoined." + (free ? " LEAVE costs nothing." : "");
+                        break;
+                    case Live.NoServer:
+                        c = new Color(0.85f, 0.25f, 0.22f, 1f);
+                        title = "CAN'T REACH THE SERVER";
+                        text = "Checking again every few seconds.";
+                        break;
+                    case Live.NotListed:
+                        c = new Color(0.85f, 0.25f, 0.22f, 1f);
+                        title = "RAID RUNNING - YOU ARE NOT IN IT";
+                        text = "The host's raid no longer lists you as a player, so there is nothing to rejoin.";
+                        break;
+                    case Live.Checking:
+                        c = new Color(0.55f, 0.55f, 0.55f, 1f);
+                        title = "CHECKING YOUR RAID...";
+                        text = "";
+                        break;
+                    default:
+                        c = new Color(0.85f, 0.25f, 0.22f, 1f);
+                        title = "WAITING FOR THE HOST";
+                        text = "Your raid is not running right now. Keep this screen open: it turns green as soon as the host's raid is back." +
+                               (_lock.Value<bool?>("hostIsHeadless") == true ? "" : " If the host's game crashed, LEAVE becomes free when the host starts the game again.");
+                        break;
+                }
+
+                var w = 780f * k;
+                var h = 96f * k;
+                var r = new Rect((UnityEngine.Screen.width - w) / 2f, UnityEngine.Screen.height * 0.085f, w, h);
+                var old = GUI.color;
+                GUI.color = new Color(0.06f, 0.065f, 0.07f, 0.93f);
+                GUI.DrawTexture(r, _lPx);
+                GUI.color = c;
+                GUI.DrawTexture(new Rect(r.x, r.y, 6f * k, h), _lPx);
+                // pulsing dot while waiting, steady when there is something to do
+                var pulse = _live == Live.NotRunning || _live == Live.Checking || _live == Live.Loading ? 0.55f + 0.45f * Mathf.Abs(Mathf.Sin(Time.unscaledTime * 2.2f)) : 1f;
+                GUI.color = new Color(c.r, c.g, c.b, pulse);
+                var d = 16f * k;
+                GUI.DrawTexture(new Rect(r.x + 22f * k, r.y + 18f * k, d, d), _lPx);
+                GUI.color = old;
+                _lTitle.normal.textColor = c;
+                _lText.normal.textColor = new Color(0.88f, 0.88f, 0.86f, 1f);
+                _lSmall.normal.textColor = new Color(0.6f, 0.6f, 0.58f, 1f);
+                GUI.Label(new Rect(r.x + 50f * k, r.y + 8f * k, w - 230f * k, 36f * k), title, _lTitle);
+                var ago = _liveAt < 0f ? "" : $"checked {Mathf.Max(0, Mathf.RoundToInt(Time.unscaledTime - _liveAt))} s ago";
+                GUI.Label(new Rect(r.x + w - 190f * k, r.y + 8f * k, 175f * k, 36f * k), ago, _lSmall);
+                GUI.Label(new Rect(r.x + 50f * k, r.y + 44f * k, w - 70f * k, h - 48f * k), text, _lText);
+            }
+            catch
+            {
+                // the panel is only information
+            }
+        }
+
         private void OnRejoinClicked()
         {
             if (_step != Step.Showing || _lock == null) return;
             if (InRaidOrLoading()) return;
-            if (_rejoinImpossible)
-            {
-                Notify("This raid cannot be rejoined any more. You can only LEAVE it.");
-                return;
-            }
             SetStep(Step.Busy);
             CloseLockScreen();
             Notify($"Rejoining your raid on {MapName()}...");
@@ -292,10 +465,11 @@ namespace GroveCoopFixes
 
         private void OnRejoinFailed(Exception error)
         {
+            // Never final: the player can press REJOIN again (the host may come back later).
             var refused = error as RejoinRefused;
-            if (refused?.Final == true) _rejoinImpossible = true;
-            Plugin.Log.LogWarning("Rejoin failed: " + error);
+            Plugin.Log.LogWarning("Rejoin not possible right now: " + (refused?.Message ?? error?.ToString()));
             Notify(refused?.Message ?? ("Could not rejoin the raid: " + error?.Message));
+            _nextLive = 0f;   // refresh the status panel at once
             if (_lock != null) ShowLockScreen();
         }
 
@@ -341,20 +515,15 @@ namespace GroveCoopFixes
             var raids = FikaRequestHandler.LocationRaids(settings) ?? Array.Empty<LobbyEntry>();
             var found = raids.Where(r => r.ServerId == hostId).ToArray();
             if (found.Length == 0)
-            {
-                var playerHost = _lock.Value<bool?>("hostIsHeadless") != true;
-                throw new RejoinRefused(playerHost
-                    ? $"Your raid on {MapName()} is over, so it cannot be rejoined. If its host's game crashed, you are released without losing anything as soon as the host starts the game again - or LEAVE now."
-                    : $"Your raid on {MapName()} is over, so it cannot be rejoined. You can only LEAVE it.", true);
-            }
+                throw new RejoinRefused($"Nothing to rejoin right now: your raid on {MapName()} is not running (its host is not back). Keep this screen open - press REJOIN again when the status turns green.", false);
 
             var raid = found[0];
             // Fika lists raid members by their PMC profile id, scav raids included.
             var profileId = FikaBackendUtils.Profile?.ProfileId ?? session.Profile.Id;
             if (raid.Players == null || !raid.Players.TryGetValue(profileId, out var dead))
-                throw new RejoinRefused("You are no longer part of that raid, so it cannot be rejoined. You can only LEAVE it.", true);
+                throw new RejoinRefused("Nothing to rejoin: the host's raid no longer lists you as a player.", false);
             if (dead)
-                throw new RejoinRefused("Your character died in that raid while you were away. You can only LEAVE it.", true);
+                throw new RejoinRefused("Nothing to rejoin: your character died in that raid while you were away.", false);
             if (raid.Status != LobbyEntry.ELobbyStatus.IN_GAME)
                 throw new RejoinRefused("That raid is still loading. Try REJOIN again in a moment.", false);
 
@@ -407,6 +576,9 @@ namespace GroveCoopFixes
             if (!Penalty()) question = "Leave this raid for good?\n\nThe raid is over for you. You keep the gear you had before it.";
             else if (IsScav()) question = "Leave this raid for good? Your scav and everything it carries is lost.";
             else question = "Leave this raid for good?\n\nYou LOSE your gear like dying in the raid: weapons, armor, rig, backpack and everything in your pockets.\nYour secure container, armband, melee weapon and special slots are kept.";
+            if (_live == Live.Running) question = "YOUR RAID IS STILL RUNNING - you can REJOIN it instead.\n\n" + question;
+            else if (Penalty() && _live == Live.NotRunning && _lock?.Value<bool?>("hostIsHeadless") != true)
+                question += "\n\nIf the host's game crashed, wait: LEAVE becomes free as soon as the host starts the game again.";
             try
             {
                 ItemUiContext.Instance.ShowMessageWindow(question, ConfirmLeave, CancelLeave, "LEAVE THE RAID");
@@ -571,14 +743,32 @@ namespace GroveCoopFixes
                 FixScreen();
             }
 
+            // FORCE REJOIN: press REJOIN by itself once the screen is up
+            if (_autoRejoinAt > 0f && Time.unscaledTime >= _autoRejoinAt)
+            {
+                _autoRejoinAt = -1f;
+                if (_step == Step.Showing)
+                {
+                    Plugin.Log.LogInfo("FORCE REJOIN: REJOIN pressed automatically.");
+                    OnRejoinClicked();
+                }
+            }
+
             if (Time.unscaledTime < _nextWatch) return;
             _nextWatch = Time.unscaledTime + 1f;
             if (_lock == null || InRaidOrLoading()) return;
 
+            // status panel: is the host's raid running / is this player still in it (every 4 s while the screen is up)
+            if (_step == Step.Showing && Time.unscaledTime >= _nextLive)
+            {
+                _nextLive = Time.unscaledTime + 4f;
+                PollLive();
+            }
+
             // The server may free the player meanwhile (the host's crash is reported when it starts again).
             if ((_step == Step.Showing || _step == Step.Confirming) && !_polling && Time.unscaledTime >= _nextPoll)
             {
-                _nextPoll = Time.unscaledTime + 15f;
+                _nextPoll = Time.unscaledTime + 5f;
                 _polling = true;
                 Task.Run(async () =>
                 {

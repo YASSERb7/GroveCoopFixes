@@ -15,7 +15,12 @@ namespace GroveCoopFixes
     //
     // How it changes things: only in memory while the game runs (Harmony patches). No file of the game, SPT, Fika or any
     // other mod is changed. Each fix first checks that the game/Fika code it needs is there; if not, that fix stays off
-    // and writes one line in the log. On an SPT/Fika version it was not tested on, the whole mod stays off.
+    // and writes one line in the log. On an SPT/Fika version it was not tested on, everything still runs and a small
+    // notification at every game start says so (the player decides: keep playing, go back, or wait for an update).
+    //
+    // Group fixes (REJOIN / LEAVE, save rescue, CANCEL RAID) have no player switch: one PC with them off would break them
+    // for the others. Personal fixes have a switch (F12 advanced), default on; anything a player turns off is reminded at
+    // every game start and shown to the teammates at raid start (Notices.cs).
     [BepInPlugin(Guid, ModName, ModVersion)]
     [BepInDependency("com.fika.core", BepInDependency.DependencyFlags.HardDependency)]
     [BepInDependency("com.fika.headless", BepInDependency.DependencyFlags.SoftDependency)]
@@ -24,7 +29,7 @@ namespace GroveCoopFixes
     {
         public const string Guid = "com.grovecoopfixes.client";
         public const string ModName = "Grove Coop Fixes";
-        public const string ModVersion = "1.0.0";
+        public const string ModVersion = "1.1.0";
 
         internal static readonly Version TestedSpt = new Version(4, 1, 6);
         internal static readonly Version TestedFika = new Version(2, 4, 6);
@@ -61,12 +66,14 @@ namespace GroveCoopFixes
             var fika = VersionOf("com.fika.core");
             var spt = SptVersion();
             var tested = Same(fika, TestedFika) && Same(spt, TestedSpt);
-            if (!tested && !Settings.AllowUntested.Value)
+            if (!tested)
             {
-                var off = $"OFF - made for SPT {TestedSpt} + Fika {TestedFika}, this game has SPT {Show(spt)} + Fika {Show(fika)}. Nothing was changed. Wait for a Grove Coop Fixes update.";
-                Settings.Status.Value = off;
-                Log.LogWarning(off);
-                return;
+                var what = new List<string>();
+                if (!Same(spt, TestedSpt)) what.Add($"SPT {Show(spt)}");
+                if (!Same(fika, TestedFika)) what.Add($"Fika {Show(fika)}");
+                UntestedText = $"Grove Coop Fixes was tested on SPT {TestedSpt} + Fika {TestedFika}. You have {string.Join(" + ", what)}: not tested yet. " +
+                               "If you have problems, go back to the tested version or wait for a Grove Coop Fixes update.";
+                Log.LogWarning(UntestedText);
             }
 
             var h = new Harmony(Guid);
@@ -83,34 +90,83 @@ namespace GroveCoopFixes
             Fix("Hold early weather requests", Settings.WeatherHold, true, () => WeatherHold.Apply(h));
             // 3. rejoin
             Fix("Crash keeps the raid open for a rejoin", Settings.CrashWait, IsHeadless, () => HeadlessCrash.ApplyCrashWait(h));
-            Fix("Rejoin help on the raid host", null, Settings.RejoinCleanCopy.Value || Settings.RejoinTraps.Value || Settings.RejoinAi.Value,
-                () => RejoinHost.Apply(h, Settings.RejoinCleanCopy.Value, Settings.RejoinTraps.Value, Settings.RejoinAi.Value));
-            Fix("Rejoin / leave screen after a crash", Settings.RejoinScreen, player, () => RaidLock.Apply(h, gameObject));
-            Fix("Headless crash report (frees the players)", Settings.RejoinScreen, IsHeadless, () => HeadlessCrash.ApplyMarker());
-            // 4. cancel raid
-            Fix("Cancel raid", Settings.CancelRaid, true, () => RaidCancel.Apply(h, IsHeadless));
-            // 5. saving
-            Fix("Save rescue", Settings.SaveRescue, player, () => SaveRescue.Apply(h, gameObject));
-            // 6. game fixes
+            Fix("Clean copy for a rejoining player", Settings.RejoinCleanCopy, true, () => true);
+            Fix("Trap state for a rejoining player", Settings.RejoinTraps, true, () => true);
+            Fix("AI sees a rejoined player", Settings.RejoinAi, true, () => true);
+            if (Settings.RejoinCleanCopy.Value || Settings.RejoinTraps.Value || Settings.RejoinAi.Value)
+                Group("Rejoin help on the raid host", true, () => RejoinHost.Apply(h, Settings.RejoinCleanCopy.Value, Settings.RejoinTraps.Value, Settings.RejoinAi.Value), false);
+            if (_off.Contains("Rejoin help on the raid host"))
+                foreach (var n in new[] { "Clean copy for a rejoining player", "Trap state for a rejoining player", "AI sees a rejoined player" })
+                    if (_on.Remove(n)) { _off.Add(n); Settings.SetLine(n, "off - the game/Fika code it repairs was not found (see the log)"); }
+            // group fixes: always on (no switch - a PC with them off would break them for the other players)
+            Group("Rejoin / leave screen after a crash", player, () => RaidLock.Apply(h, gameObject), true);
+            Group("Headless crash report (frees the players)", IsHeadless, () => HeadlessCrash.ApplyMarker(), false);
+            Group("Cancel raid", true, () => RaidCancel.Apply(h, IsHeadless), true);
+            Group("Save rescue", player, () => SaveRescue.Apply(h, gameObject), true);
+            // 4. game fixes
             Fix("Free finished raids from memory", Settings.MenuMemory, player, () => MenuMemory.Apply());
             Fix("Scope error guard", Settings.ScopeGuard, player, () => OpticGuard.Apply(h));
             Fix("Stuck item icon guard", Settings.IconGuard, player, () => DragGuard.Apply(h));
+            // 5. extras
+            if (player) Guarded("network display", () => NetHud.Create(gameObject));
+            Guarded("notices", () => Notices.Create(gameObject, h));
+            if (IsHeadless) Guarded("headless manager check", HeadlessRestart.CheckAtStart);
 
             _active = true;
             var where = IsHeadless ? "headless" : "player";
             Settings.Status.Value = (tested ? "" : "UNTESTED VERSION - ") + $"Active ({where}): {_on.Count} fixes on" +
-                                    (_off.Count > 0 ? $", {_off.Count} off" : "") + $". Made for SPT {TestedSpt} + Fika {TestedFika}.";
+                                    (_off.Count > 0 ? $", {_off.Count} off" : "") + $". Tested on SPT {TestedSpt} + Fika {TestedFika}.";
             Log.LogInfo($"{ModName} {ModVersion} active on this {where} PC: {_on.Count} on ({string.Join(", ", _on)})" +
                         (_off.Count > 0 ? $"; off: {string.Join(", ", _off)}" : "") + ".");
-            if (!tested) Log.LogWarning($"Running on an untested version (SPT {Show(spt)} + Fika {Show(fika)}) because 'Run on untested versions' is on.");
         }
+
+        // The key that opens the BepInEx settings window on this PC (ConfigurationManager: F1 on a clean SPT install, many
+        // modded installs use F12). Read from its config file; "F12 / F1" if it can't be read.
+        internal static string SettingsKey
+        {
+            get
+            {
+                if (_settingsKey != null) return _settingsKey;
+                _settingsKey = "F12 / F1";
+                try
+                {
+                    var cfg = System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "com.bepis.bepinex.configurationmanager.cfg");
+                    if (System.IO.File.Exists(cfg))
+                        foreach (var line in System.IO.File.ReadAllLines(cfg))
+                        {
+                            var l = line.Trim();
+                            if (!l.StartsWith("Show config manager", StringComparison.OrdinalIgnoreCase) || !l.Contains("=")) continue;
+                            var key = l.Substring(l.IndexOf('=') + 1).Trim();
+                            if (key.Length > 0 && key.Length <= 20) _settingsKey = key;
+                            break;
+                        }
+                }
+                catch
+                {
+                    // keep "F12 / F1"
+                }
+                return _settingsKey;
+            }
+        }
+        private static string _settingsKey;
+
+        // Text of the "not tested on this version" notification (null = tested versions).
+        internal static string UntestedText;
+
+        // Names of the personal fixes this player switched off (shown at game start and to the teammates at raid start).
+        internal static List<string> SwitchedOff => Instance?._switchedOff ?? new List<string>();
+        private readonly List<string> _switchedOff = new List<string>();
+
+        // Group fixes whose F12 line depends on the server part (updated once its answer is known).
+        private readonly List<string> _needsServer = new List<string>();
+        private bool _serverShown;
 
         private void Start()
         {
             if (!_active) return;
             // Is the server part installed? (REJOIN screen, save rescue and CANCEL RAID need it.) Asked early, so the answer
             // is there before the main menu shows.
-            if (RaidLock.Instance != null || RaidCancel.Enabled || SaveRescue.Instance != null) ServerPart.Check();
+            ServerPart.Check();
             // coroutines live on this plugin's object (BepInEx keeps it for the whole game session)
             if (RaidCancel.Enabled) StartCoroutine(RaidCancel.Run());
             if (ReviveBodyFix.Enabled) StartCoroutine(ReviveBodyFix.Run());
@@ -122,6 +178,18 @@ namespace GroveCoopFixes
             if (!_active) return;
             Guarded("stuck action check", BusyActions.Tick);
             Guarded("co-op loading", CoopLoading.Tick);
+            if (!_serverShown && (ServerPart.Available || ServerPart.Missing))
+            {
+                _serverShown = true;
+                foreach (var name in _needsServer)
+                {
+                    var text = ServerPart.Missing ? "off - the server part is not installed on the server"
+                        : name == "Cancel raid" && !ServerPart.CancelRaid ? "off - turned off by the server owner"
+                        : "active (always on)";
+                    Settings.SetLine(name, text);
+                }
+            }
+            else if (!_serverShown && _needsServer.Count > 0) ServerPart.Check();
         }
 
         private void OnGUI()
@@ -129,23 +197,65 @@ namespace GroveCoopFixes
             if (_active) RaidCancel.OnGUI();
         }
 
+        // A personal fix: F12 switch, its own status line.
         private void Fix(string name, ConfigEntry<bool> on, bool here, Func<bool> apply)
         {
             if (!here) return;   // not used on this kind of PC (headless / player)
             if (on != null && !on.Value)
             {
                 _off.Add(name);
+                _switchedOff.Add(name);
+                Settings.SetLine(name, $"OFF - you turned it off ({SettingsKey} > Advanced settings)");
                 Log.LogInfo($"{name}: switched off in the settings.");
                 return;
             }
             try
             {
-                if (apply()) _on.Add(name);
-                else _off.Add(name);
+                if (apply())
+                {
+                    _on.Add(name);
+                    Settings.SetLine(name, "active");
+                }
+                else
+                {
+                    _off.Add(name);
+                    Settings.SetLine(name, "off - the game/Fika code it repairs was not found (see the log)");
+                }
             }
             catch (Exception ex)
             {
                 _off.Add(name);
+                Settings.SetLine(name, "off - could not start (see the log)");
+                Log.LogError($"{name}: could not be turned on, it stays off ({ex.GetType().Name}: {ex.Message}).");
+            }
+        }
+
+        // A group fix: no switch, always on. needsServer = its status line waits for the server part's answer.
+        private void Group(string name, bool here, Func<bool> apply, bool needsServer)
+        {
+            if (!here) return;
+            try
+            {
+                if (apply())
+                {
+                    _on.Add(name);
+                    if (needsServer)
+                    {
+                        _needsServer.Add(name);
+                        Settings.SetLine(name, "active (always on) - checking the server part...");
+                    }
+                    else if (name != "Rejoin help on the raid host") Settings.SetLine(name, "active (always on)");
+                }
+                else
+                {
+                    _off.Add(name);
+                    Settings.SetLine(name, "off - the game/Fika code it repairs was not found (see the log)");
+                }
+            }
+            catch (Exception ex)
+            {
+                _off.Add(name);
+                Settings.SetLine(name, "off - could not start (see the log)");
                 Log.LogError($"{name}: could not be turned on, it stays off ({ex.GetType().Name}: {ex.Message}).");
             }
         }
@@ -187,34 +297,61 @@ namespace GroveCoopFixes
         private static string Show(Version v) => v == null ? "?" : $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
     }
 
-    // F12 settings. Only safe things are visible; the fix switches are under F12 "Advanced settings" (for troubleshooting).
+    // F12 settings. Visible: status, one line per fix, cancel button, network display. The switches of the personal fixes
+    // are under F12 "Advanced settings" (for troubleshooting). Group fixes have no switch.
     internal static class Settings
     {
         internal static ConfigEntry<string> Status;
-        internal static ConfigEntry<bool> AllowUntested;
 
         internal static ConfigEntry<bool> CancelButton;
         internal static ConfigEntry<float> CancelX, CancelY;
         internal static ConfigEntry<int> CancelSize;
 
+        internal static ConfigEntry<bool> ShowPing, ShowCard;
+
         internal static ConfigEntry<bool> NetworkGuard, StuckActions, SplitIds, ReviveBody, CoopLoading, LoadingFreeze, WeatherHold,
-            CrashWait, RejoinCleanCopy, RejoinTraps, RejoinAi, RejoinScreen, CancelRaid, SaveRescue, MenuMemory, ScopeGuard, IconGuard;
+            CrashWait, RejoinCleanCopy, RejoinTraps, RejoinAi, MenuMemory, ScopeGuard, IconGuard;
+
+        // what comes back when a personal fix is off (said once when it is switched off)
+        internal static readonly Dictionary<string, string> Risk = new Dictionary<string, string>();
 
         private const string StatusSection = "0. Status";
         private const string CancelSection = "1. Cancel raid";
-        private const string FixSection = "2. Fix switches (advanced)";
+        private const string NetSection = "2. Network display";
+        private const string FixSection = "3. Fix switches (advanced)";
+
+        private static ConfigFile _config;
+        private static int _lineOrder = 900;
+        private static readonly Dictionary<string, ConfigEntry<string>> Lines = new Dictionary<string, ConfigEntry<string>>();
+
+        // One read-only line per fix in "0. Status".
+        internal static void SetLine(string name, string text)
+        {
+            try
+            {
+                if (!Lines.TryGetValue(name, out var line))
+                {
+                    line = _config.Bind(StatusSection, name, "", new ConfigDescription("What this fix is doing on this PC (set by the mod).", null,
+                        new ConfigurationManagerAttributes { ReadOnly = true, HideDefaultButton = true, Order = _lineOrder-- }));
+                    Lines[name] = line;
+                }
+                line.Value = text;
+            }
+            catch
+            {
+                // a status line is only information
+            }
+        }
 
         internal static void Bind(ConfigFile c)
         {
+            _config = c;
             Status = c.Bind(StatusSection, "Grove Coop Fixes", "starting...",
                 new ConfigDescription("What the mod is doing on this PC (set by the mod at every game start).", null,
-                    new ConfigurationManagerAttributes { ReadOnly = true, HideDefaultButton = true, Order = 2 }));
-            AllowUntested = c.Bind(StatusSection, "Run on untested versions", false,
-                new ConfigDescription("Off = the mod only runs on the SPT/Fika versions it was tested on (safe). On = at your own risk. Restart the game after changing.", null,
-                    new ConfigurationManagerAttributes { IsAdvanced = true, Order = 1 }));
+                    new ConfigurationManagerAttributes { ReadOnly = true, HideDefaultButton = true, Order = 1000 }));
 
             CancelButton = c.Bind(CancelSection, "Show CANCEL RAID button", true,
-                new ConfigDescription("While a raid loads (before START), a CANCEL RAID button sends everyone back to the menu with nothing lost. Off = the button is hidden on this PC.", null,
+                new ConfigDescription("While a raid loads (before START), a CANCEL RAID button sends everyone back to the menu with nothing lost. Off = the button is hidden on this PC (you still go back to the menu when a teammate cancels).", null,
                     new ConfigurationManagerAttributes { Order = 4 }));
             CancelX = c.Bind(CancelSection, "Position left - right (%)", 1.25f,
                 new ConfigDescription("Where the button sits, from the left edge (0) to the right edge (100) of the screen. Moves live on the loading screen.",
@@ -225,28 +362,53 @@ namespace GroveCoopFixes
             CancelSize = c.Bind(CancelSection, "Size (%)", 100,
                 new ConfigDescription("Size of the button.", new AcceptableValueRange<int>(50, 200), new ConfigurationManagerAttributes { Order = 1 }));
 
-            var order = 100;
-            ConfigEntry<bool> Switch(string name, string what) =>
-                c.Bind(FixSection, name, true, new ConfigDescription(what + " Restart the game after changing. Leave on unless you are looking for a problem.", null,
-                    new ConfigurationManagerAttributes { IsAdvanced = true, Order = order-- }));
+            ShowPing = c.Bind(NetSection, "Show ping and packet loss in raid", true,
+                new ConfigDescription("A small line at the top left during a raid: your ping to the raid host and lost packets (a loss stays shown 30 s). Works at once.", null,
+                    new ConfigurationManagerAttributes { Order = 2 }));
+            ShowCard = c.Bind(NetSection, "Show connection card after the raid", true,
+                new ConfigDescription("On the raid summary: that raid's average ping, jitter, packet loss and a ping graph. Works at once.", null,
+                    new ConfigurationManagerAttributes { Order = 1 }));
 
-            NetworkGuard = Switch("Skip unreadable network messages", "A network message the game cannot read no longer throws away the other messages that arrived with it (items, bodies, hands out of sync).");
-            StuckActions = Switch("Clear stuck inventory actions", "An inventory action that never finished is cleared after a while, so hands/looting work again.");
-            SplitIds = Switch("Same item id for stack splits", "Another player's stack split gets the same item id on every PC.");
-            ReviveBody = Switch("Revived teammate body", "A revived teammate no longer turns invisible / silent on other screens (only matters when Fika's revive is on).");
-            CoopLoading = Switch("Faster co-op loading", "Loading work runs every frame until the raid starts (co-op loot loading took minutes).");
-            LoadingFreeze = Switch("Loading screen freeze guard", "The loading screen can no longer freeze at 90% after the game's UI animation list overflows.");
-            WeatherHold = Switch("Hold early weather requests", "Raid host: a player who asks for the weather before it is ready gets it as soon as it is ready (no endless 'generating weather').");
-            CrashWait = Switch("Crash keeps the raid open for a rejoin", "Headless: a player whose game crashed gets Fika's rejoin wait instead of the raid ending at once.");
-            RejoinCleanCopy = Switch("Clean copy for a rejoining player", "Raid host: a rejoining player starts with no stuck actions on the host.");
-            RejoinTraps = Switch("Trap state for a rejoining player", "Raid host: a rejoining player gets the current Labyrinth trap state.");
-            RejoinAi = Switch("AI sees a rejoined player", "Raid host: the AI treats a rejoined player as an enemy again.");
-            RejoinScreen = Switch("Rejoin / leave screen after a crash", "After a crash or closed game in a raid, the game's own REJOIN / LEAVE screen (needs the server part).");
-            CancelRaid = Switch("Cancel raid", "The CANCEL RAID feature (needs the server part).");
-            SaveRescue = Switch("Save rescue", "Keeps a copy of the raid end and sends it again if the upload was cut (needs the server part).");
-            MenuMemory = Switch("Free finished raids from memory", "Finished raids are released from memory (the game kept every raid until it was closed).");
-            ScopeGuard = Switch("Scope error guard", "A scope error in the menu can no longer stop the next raid from loading.");
-            IconGuard = Switch("Stuck item icon guard", "No item icon stuck in the middle of the screen after moving/merging stacks.");
+            var order = 100;
+            ConfigEntry<bool> Switch(string name, string what, string risk, bool headlessOnly = false)
+            {
+                Risk[name] = risk;
+                // the setting keeps its name in the .cfg file (players' choices stay); the settings window shows "(restart needed)"
+                var e = c.Bind(FixSection, name, true, new ConfigDescription(what + " Only affects this PC. RESTART THE GAME after changing it. Leave on unless you are looking for a problem.", null,
+                    new ConfigurationManagerAttributes { IsAdvanced = true, Order = order--, DispName = name + "  (restart needed)",
+                        Browsable = headlessOnly && !Plugin.IsHeadless ? false : (bool?)null }));
+                e.SettingChanged += (sender, args) => Notices.Switched(name, e.Value);
+                return e;
+            }
+
+            NetworkGuard = Switch("Skip unreadable network messages", "A network message the game cannot read no longer throws away the other messages that arrived with it (items, bodies, hands out of sync).",
+                "items, bodies and other players' actions may go out of sync on your screen");
+            StuckActions = Switch("Clear stuck inventory actions", "An inventory action that never finished is cleared after a while, so hands/looting work again.",
+                "stuck hands and items you can't pick up may come back");
+            SplitIds = Switch("Same item id for stack splits", "Another player's stack split gets the same item id on every PC.",
+                "other players' split stacks may look wrong on your screen");
+            ReviveBody = Switch("Revived teammate body", "A revived teammate no longer turns invisible / silent on other screens (only matters when Fika's revive is on).",
+                "revived teammates may turn invisible on your screen");
+            CoopLoading = Switch("Faster co-op loading", "Loading work runs every frame until the raid starts (co-op loot loading took minutes).",
+                "co-op raids may load slowly for you");
+            LoadingFreeze = Switch("Loading screen freeze guard", "The loading screen can no longer freeze at 90% after the game's UI animation list overflows.",
+                "your loading screen may freeze at 90%");
+            WeatherHold = Switch("Hold early weather requests", "Raid host: a player who asks for the weather before it is ready gets it as soon as it is ready (no endless 'generating weather').",
+                "when you host, a teammate may get stuck at 'generating weather'");
+            CrashWait = Switch("Crash keeps the raid open for a rejoin", "Headless: a player whose game crashed gets Fika's rejoin wait instead of the raid ending at once.",
+                "on this headless, a crashed player's raid may end at once", headlessOnly: true);
+            RejoinCleanCopy = Switch("Clean copy for a rejoining player", "Raid host: a rejoining player starts with no stuck actions on the host.",
+                "when you host, a rejoined teammate may have stuck hands");
+            RejoinTraps = Switch("Trap state for a rejoining player", "Raid host: a rejoining player gets the current Labyrinth trap state.",
+                "when you host, a rejoined teammate may die on traps the group made safe");
+            RejoinAi = Switch("AI sees a rejoined player", "Raid host: the AI treats a rejoined player as an enemy again.",
+                "when you host, the AI may ignore a rejoined teammate");
+            MenuMemory = Switch("Free finished raids from memory", "Finished raids are released from memory (the game kept every raid until it was closed).",
+                "memory use may grow with every raid until you restart the game");
+            ScopeGuard = Switch("Scope error guard", "A scope error in the menu can no longer stop the next raid from loading.",
+                "a raid may fail to load with 'Local game matching failed'");
+            IconGuard = Switch("Stuck item icon guard", "No item icon stuck in the middle of the screen after moving/merging stacks.",
+                "an item icon may get stuck in the middle of your screen");
         }
     }
 

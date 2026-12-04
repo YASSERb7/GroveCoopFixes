@@ -367,7 +367,10 @@ namespace GroveCoopFixes
                     await Task.Delay(5000);   // the players leave first
                     Main(() =>
                     {
-                        Plugin.Log.LogInfo("Cancel raid: closing the headless (the Fika Headless Manager starts it again).");
+                        if (HeadlessRestart.ManagerRunning())
+                            Plugin.Log.LogInfo("Cancel raid: closing the headless (the Fika Headless Manager starts it again).");
+                        else
+                            HeadlessRestart.StartAfterExit();
                         Application.Quit();
                     });
                 });

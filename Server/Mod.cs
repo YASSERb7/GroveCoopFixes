@@ -30,13 +30,27 @@ public record ModMetadata : IModMetadata
     public string Name { get; init; } = "Grove Coop Fixes";
     public string Author { get; init; } = "Grove of Tarkov";
     public List<string> Contributors { get; init; }
-    public Version Version { get; init; } = new("1.0.0");
+    public Version Version { get; init; } = new("1.1.0");
     public Range SptVersion { get; init; } = new("~4.1.6");
     public List<string> Incompatibilities { get; init; }
     public Dictionary<string, Range> ModDependencies { get; init; }
     public string Url { get; init; }
     public bool HasPrepatcher { get; init; } = false;
     public string License { get; init; } = "MIT";
+}
+
+// Sent by every PC at game start and raid start: its Grove Coop Fixes version and the personal fixes it has switched off.
+public record ReportRequest : IRequestData
+{
+    public string Version { get; set; }
+    public List<string> Off { get; set; }
+    public bool Headless { get; set; }
+}
+
+// A player asks about the other PCs in his raid (profile ids).
+public record PeersRequest : IRequestData
+{
+    public List<string> Ids { get; set; }
 }
 
 // Sent by the client plugin when the player's character is in the raid.
@@ -167,7 +181,7 @@ public class CoopFixes(
                  & Patch(harmony, typeof(GameCallbacks), "GameStart", nameof(GameStartPrefix))
                  & Patch(harmony, typeof(ItemEventCallbacks), "HandleEvents", nameof(HandleEventsPrefix));
 
-        _rescueTimer = new Timer(_ => ExpireRescues(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+        _rescueTimer = new Timer(_ => { ExpireRescues(); HostGoneCheck(); }, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
         HttpGuard.Warn = m => _log.Warning(m);
         HttpGuard.EndFailed = OnEndFailed;
         HttpGuard.Apply(harmony, m => _log.Info(m), m => _log.Error(m));
@@ -176,10 +190,13 @@ public class CoopFixes(
         var createMatch = AccessTools.Method(AccessTools.TypeByName("FikaServer.Services.MatchService"), "CreateMatch");
         if (createMatch != null) harmony.Patch(createMatch, prefix: new HarmonyMethod(typeof(CoopFixes), nameof(CreateMatchPrefix)));
         else _log.Warning("[Grove Coop Fixes] Fika server MatchService.CreateMatch not found - CANCEL RAID state is kept 3 hours per host instead.");
+        // Fika server (optional): its list of connected headless clients, to see when a headless is gone for good (HostGoneCheck).
+        var startHeadless = AccessTools.Method(AccessTools.TypeByName("FikaServer.Services.Headless.HeadlessService"), "StartHeadlessRaid");
+        if (startHeadless != null) harmony.Patch(startHeadless, prefix: new HarmonyMethod(typeof(CoopFixes), nameof(StartHeadlessRaidPrefix)));
 
         int open;
         lock (_gate) open = _locks.Count;
-        _log.Success($"[Grove Coop Fixes] Server part 1.0.0 loaded: {(_config.Enabled ? "ON" : "OFF (config.json)")}" +
+        _log.Success($"[Grove Coop Fixes] Server part 1.1.0 loaded: {(_config.Enabled ? "ON" : "OFF (config.json)")}" +
                      $"{(ok ? "" : " - some SPT hooks were NOT found, see the errors above")}, leaving an unfinished raid costs gear: {(_config.LeavePenalty ? "yes" : "no")}, " +
                      $"CANCEL RAID: {(_config.CancelRaid ? "on" : "off")}, {open} unfinished raid(s) waiting.");
         return Task.CompletedTask;
@@ -541,7 +558,7 @@ public class CoopFixes(
     public ValueTask<string> Hello()
     {
         ConfigFresh();
-        return Json(new { mod = "grove-coop-fixes", version = "1.0.0", enabled = _config.Enabled, leavePenalty = _config.LeavePenalty, cancelRaid = _config.Enabled && _config.CancelRaid });
+        return Json(new { mod = "grove-coop-fixes", version = "1.1.0", enabled = _config.Enabled, leavePenalty = _config.LeavePenalty, cancelRaid = _config.Enabled && _config.CancelRaid });
     }
 
     public ValueTask<string> Status(MongoId sessionId)
@@ -913,6 +930,33 @@ public class CoopFixes(
         return Json(new { notices = mine.Select(n => new { kind = n.Kind, title = n.Title, text = n.Text }) });
     }
 
+    // ---------------- teammate check ----------------
+    // Kept in memory only (every PC sends it again at each raid start). Nothing is written to disk.
+
+    private sealed record PcReport(string Version, List<string> Off, bool Headless);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, PcReport> _reports = new();
+
+    public ValueTask<string> ReportRoute(ReportRequest r, MongoId sessionId)
+    {
+        var version = (r?.Version ?? "?").Trim();
+        if (version.Length > 20) version = version[..20];
+        var off = (r?.Off ?? new List<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Take(30).Select(x => x.Length > 80 ? x[..80] : x).ToList();
+        _reports[sessionId.ToString()] = new PcReport(version, off, r?.Headless ?? false);
+        return Json(new { ok = true });
+    }
+
+    public ValueTask<string> PeersRoute(PeersRequest r)
+    {
+        var peers = (r?.Ids ?? new List<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().Take(20).Select(id =>
+        {
+            var headless = IsHeadless(id);
+            if (_reports.TryGetValue(id, out var rep))
+                return (object)new { name = Nick(id), headless = headless || rep.Headless, found = true, version = rep.Version, off = rep.Off };
+            return new { name = Nick(id), headless, found = false, version = "", off = new List<string>() };
+        }).ToList();
+        return Json(new { peers });
+    }
+
     // ---------------- CANCEL RAID ----------------
 
     private bool CancelOn() => _config.Enabled && _config.CancelRaid;
@@ -965,6 +1009,75 @@ public class CoopFixes(
         catch
         {
             // the board forgets old raids after 3 hours anyway
+        }
+    }
+
+    // ---------------- headless gone for good ----------------
+    // A headless that crashed and never starts again would leave its players with only "LEAVE = lose gear". Fika's server
+    // drops a headless from its client list when its connection closes. A player who is out of a headless raid gets that raid
+    // freed (leave without loss) only when that headless has been GONE from the list for 3 minutes in a row. A headless that
+    // is still connected (raid running, raid ended normally, rejoin window) never triggers this, so closing the game to
+    // escape a death can't use it. Unknown state (Fika server not found / no headless raid since the server start) = nothing.
+    private static object _headlessService;
+    private readonly Dictionary<string, DateTime> _hostGoneSince = new();
+
+    public static void StartHeadlessRaidPrefix(object __instance)
+    {
+        _headlessService ??= __instance;
+    }
+
+    // true = connected, false = not connected, null = can't tell
+    private static bool? HeadlessConnected(string hostId)
+    {
+        try
+        {
+            if (_headlessService == null || string.IsNullOrEmpty(hostId)) return null;
+            var clients = AccessTools.Property(_headlessService.GetType(), "HeadlessClients")?.GetValue(_headlessService) as System.Collections.IDictionary;
+            if (clients == null) return null;
+            foreach (var key in clients.Keys)
+                if (string.Equals(key?.ToString(), hostId, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void HostGoneCheck()
+    {
+        try
+        {
+            if (!_config.Enabled || _headlessService == null) return;
+            var freed = new List<LockEntry>();
+            lock (_gate)
+            {
+                Refresh();
+                // every unfinished headless raid: time how long its headless is gone (from the moment it disappears) ...
+                var open = _locks.Values.Where(l => l.HostIsHeadless && !l.IsHost && Entered(l) && !l.HostCrashed && !l.EndFailed
+                                                    && !string.IsNullOrEmpty(l.HostId)).ToList();
+                foreach (var host in _hostGoneSince.Keys.Where(h => open.All(l => l.HostId != h)).ToList()) _hostGoneSince.Remove(host);
+                foreach (var e in open)
+                {
+                    var connected = HeadlessConnected(e.HostId);
+                    if (connected != false)
+                    {
+                        _hostGoneSince.Remove(e.HostId);
+                        continue;
+                    }
+                    if (!_hostGoneSince.TryGetValue(e.HostId, out var since)) _hostGoneSince[e.HostId] = since = DateTime.UtcNow;
+                    // ... but free only players who are out of the raid (game restarted / back in the menu)
+                    if (!e.Interrupted || DateTime.UtcNow - since < TimeSpan.FromMinutes(3)) continue;
+                    e.HostCrashed = true;
+                    freed.Add(e);
+                }
+                if (freed.Count > 0) Save();
+            }
+            foreach (var e in freed) Log(e.ProfileId, $"the headless of the raid on {e.Map} has been gone for 3 minutes (crashed, not started again) - leaving it costs nothing.");
+        }
+        catch (Exception ex)
+        {
+            _log.Warning("[Grove Coop Fixes] headless gone check: " + ex.Message);
         }
     }
 
@@ -1048,5 +1161,9 @@ public class CoopFixesRouter(JsonUtil jsonUtil, CoopFixes fixes) : StaticRouter(
     new RouteAction<EmptyRequest>("/grove-coop-fixes/resavenone",
         async (url, info, sessionId, output, token) => await fixes.ResaveNone(sessionId)),
     new RouteAction<EmptyRequest>("/grove-coop-fixes/notices",
-        async (url, info, sessionId, output, token) => await fixes.Notices(sessionId))
+        async (url, info, sessionId, output, token) => await fixes.Notices(sessionId)),
+    new RouteAction<ReportRequest>("/grove-coop-fixes/report",
+        async (url, info, sessionId, output, token) => await fixes.ReportRoute(info, sessionId)),
+    new RouteAction<PeersRequest>("/grove-coop-fixes/peers",
+        async (url, info, sessionId, output, token) => await fixes.PeersRoute(info))
 ]);
