@@ -160,7 +160,11 @@ namespace GroveCoopFixes
                 catch (Exception ex)
                 {
                     Plugin.Log.LogWarning("Unfinished raid check failed: " + ex.Message);
-                    _main.Enqueue(() => { if (_step == Step.Checking) SetStep(Step.Idle); });
+                    _main.Enqueue(() =>
+                    {
+                        if (_step == Step.Checking) SetStep(Step.Idle);
+                        RejoinCover.Hide("server check failed");
+                    });
                 }
             });
         }
@@ -175,6 +179,8 @@ namespace GroveCoopFixes
             }
             if (status.Value<bool?>("locked") != true)
             {
+                if (ForceRejoin.TakeAutoRejoin()) Notify("FORCE REJOIN: the server has no running raid for you any more.");
+                RejoinCover.Hide("no unfinished raid");
                 _lock = null;
                 SetStep(Step.Idle);
                 return;
@@ -182,6 +188,7 @@ namespace GroveCoopFixes
             // The server could not read this player's raid end and waits for the game's own copy (SaveRescue.cs).
             if (status.Value<bool?>("saveWaiting") == true)
             {
+                RejoinCover.Hide("save rescue");
                 _lock = null;
                 SetStep(Step.Idle);
                 SaveRescue.Instance?.Begin(status);
@@ -202,10 +209,11 @@ namespace GroveCoopFixes
                 return;
             }
 
+            var auto = ForceRejoin.TakeAutoRejoin();
+            if (auto) _autoRejoinAt = Time.unscaledTime + 1.5f;   // set first: the black rejoin screen stays up
             ShowLockScreen();
-            if (ForceRejoin.TakeAutoRejoin())
+            if (auto)
             {
-                _autoRejoinAt = Time.unscaledTime + 1.5f;
                 Notify($"FORCE REJOIN: joining your raid on {MapName()} again...");
                 return;
             }
@@ -221,6 +229,7 @@ namespace GroveCoopFixes
             try
             {
                 if (InRaidOrLoading()) return; // never over a raid
+                if (_autoRejoinAt <= 0f) RejoinCover.Hide("rejoin/leave screen");
                 var app = ClientAppUtils.GetMainApp();
                 var session = app?.Session;
                 if (session == null || _lock == null) return;
@@ -454,6 +463,7 @@ namespace GroveCoopFixes
             if (_step != Step.Showing || _lock == null) return;
             if (InRaidOrLoading()) return;
             SetStep(Step.Busy);
+            RejoinCover.Show($"Rejoining your raid on {MapName()}");
             CloseLockScreen();
             Notify($"Rejoining your raid on {MapName()}...");
             RejoinAsync().ContinueWith(t =>
@@ -470,6 +480,7 @@ namespace GroveCoopFixes
             Plugin.Log.LogWarning("Rejoin not possible right now: " + (refused?.Message ?? error?.ToString()));
             Notify(refused?.Message ?? ("Could not rejoin the raid: " + error?.Message));
             _nextLive = 0f;   // refresh the status panel at once
+            RejoinCover.Hide("rejoin failed");
             if (_lock != null) ShowLockScreen();
         }
 
@@ -638,6 +649,7 @@ namespace GroveCoopFixes
                 catch { /* its server part is not installed */ }
             }
 
+            _main.Enqueue(() => RaidStats.Instance?.Forget()); // the raid is over for this player: its saved stats are not needed
             var penalty = result.Value<bool?>("penalty") == true;
             var scav = result.Value<bool?>("scav") == true;
             var reason = result.Value<string>("reason");
@@ -674,6 +686,7 @@ namespace GroveCoopFixes
                 {
                     _lock = null;
                     SetStep(Step.Idle);
+                    RejoinCover.Hide("menu reloaded");
                     MonoBehaviourSingleton<PreloaderUI>.Instance.SetMenuTaskBarVisibility(true);
                     Notify(message);
                     tcs.TrySetResult(true);

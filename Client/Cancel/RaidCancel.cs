@@ -442,6 +442,15 @@ namespace GroveCoopFixes
                 Plugin.Log.LogError("Cancel raid: game application not found - please restart the game.");
                 return;
             }
+            // Fika's raid creation switches the game's notifications off; when it was skipped (map loaded, raid never
+            // created) they are still on and OnGameEnd's NotificationManager.Activate() throws, which stops the way back
+            // to the menu. Already off (waiting for START) = nothing to do.
+            try
+            {
+                if (Singleton<NotificationManager>.Instantiated && Singleton<NotificationManager>.Instance.Activated)
+                    Singleton<NotificationManager>.Instance.Deactivate();
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("Cancel raid: could not switch the notifications off (" + e.Message + ")"); }
             var location = app._raidSettings?.SelectedLocation;
             app.OnGameEnd(profileId, session.ProfileOfPet, location, new Result<ExitStatus, TimeSpan, EFT.Utilities.ClientMetrics> { Error = "Raid cancelled" });
             Plugin.Log.LogInfo("Cancel raid: back to the main menu.");

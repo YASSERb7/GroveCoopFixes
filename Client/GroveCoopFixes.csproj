@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <!-- Grove Coop Fixes - client plugin (BepInEx). Built against SPT 4.1.6 + Fika 2.4.6.
        Build: dotnet build -c Release -p:SptGame="<your SPT 4.1.6 + Fika 2.4.6 game folder>"
        The references point at that install (only used to compile, nothing is copied: Private=false). -->
@@ -6,7 +6,7 @@
     <TargetFramework>netstandard2.1</TargetFramework>
     <AssemblyName>GroveCoopFixes</AssemblyName>
     <RootNamespace>GroveCoopFixes</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.3.4</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <Deterministic>true</Deterministic>

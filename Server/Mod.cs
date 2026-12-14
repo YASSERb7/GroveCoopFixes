@@ -30,7 +30,7 @@ public record ModMetadata : IModMetadata
     public string Name { get; init; } = "Grove Coop Fixes";
     public string Author { get; init; } = "Grove of Tarkov";
     public List<string> Contributors { get; init; }
-    public Version Version { get; init; } = new("1.1.0");
+    public Version Version { get; init; } = new("1.3.4");
     public Range SptVersion { get; init; } = new("~4.1.6");
     public List<string> Incompatibilities { get; init; }
     public Dictionary<string, Range> ModDependencies { get; init; }
@@ -196,7 +196,7 @@ public class CoopFixes(
 
         int open;
         lock (_gate) open = _locks.Count;
-        _log.Success($"[Grove Coop Fixes] Server part 1.1.0 loaded: {(_config.Enabled ? "ON" : "OFF (config.json)")}" +
+        _log.Success($"[Grove Coop Fixes] Server part 1.3.4 loaded: {(_config.Enabled ? "ON" : "OFF (config.json)")}" +
                      $"{(ok ? "" : " - some SPT hooks were NOT found, see the errors above")}, leaving an unfinished raid costs gear: {(_config.LeavePenalty ? "yes" : "no")}, " +
                      $"CANCEL RAID: {(_config.CancelRaid ? "on" : "off")}, {open} unfinished raid(s) waiting.");
         return Task.CompletedTask;
@@ -558,7 +558,7 @@ public class CoopFixes(
     public ValueTask<string> Hello()
     {
         ConfigFresh();
-        return Json(new { mod = "grove-coop-fixes", version = "1.1.0", enabled = _config.Enabled, leavePenalty = _config.LeavePenalty, cancelRaid = _config.Enabled && _config.CancelRaid });
+        return Json(new { mod = "grove-coop-fixes", version = "1.3.4", enabled = _config.Enabled, leavePenalty = _config.LeavePenalty, cancelRaid = _config.Enabled && _config.CancelRaid });
     }
 
     public ValueTask<string> Status(MongoId sessionId)

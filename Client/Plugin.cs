@@ -32,7 +32,8 @@ namespace GroveCoopFixes
         public const string Guid = "com.grovecoopfixes.common";
         private const string OldGuid = "com.grovecoopfixes.client";
         public const string ModName = "Grove Coop Fixes";
-        public const string ModVersion = "1.1.0";
+        public const string ModVersion = "1.3.4";
+        internal const string DisplayVersion = "1.3.4";
 
         internal static readonly Version TestedSpt = new Version(4, 1, 6);
         internal static readonly Version TestedFika = new Version(2, 4, 6);
@@ -103,7 +104,9 @@ namespace GroveCoopFixes
             // 1. sync & network
             Fix("Skip unreadable network messages", Settings.NetworkGuard, true, () => NetworkGuard.Apply(h));
             Fix("Clear stuck inventory actions", Settings.StuckActions, true, () => BusyActions.Apply(h));
+            Fix("Auto Unstuck", Settings.AutoUnstuck, player, () => AutoUnstuck.Apply(h));
             Fix("Same item id for stack splits", Settings.SplitIds, true, () => ItemIdFix.Apply(h));
+            Fix("Lock shared items while a magazine is loaded or unloaded", Settings.LockShared, true, () => ContainerLock.Apply(h));
             Fix("Revived teammate body", Settings.ReviveBody, player, () => ReviveBodyFix.Apply(h));
             // 2. loading
             Fix("Faster co-op loading", Settings.CoopLoading, player, () => CoopLoading.Apply(h));
@@ -114,6 +117,9 @@ namespace GroveCoopFixes
             Fix("Clean copy for a rejoining player", Settings.RejoinCleanCopy, true, () => true);
             Fix("Trap state for a rejoining player", Settings.RejoinTraps, true, () => true);
             Fix("AI sees a rejoined player", Settings.RejoinAi, true, () => true);
+            Fix("Clean loot list for a rejoining player", Settings.RejoinLootClean, true, () => LootIdFix.Apply(h));
+            Fix("Movement reset for a rejoining player", Settings.RejoinMovement, true, () => RejoinMovement.Apply(h));
+            if (RejoinMovement.HandledByHrw) Settings.SetLine("Movement reset for a rejoining player", "active (handled by Headless Rejoin Window)");
             if (Settings.RejoinCleanCopy.Value || Settings.RejoinTraps.Value || Settings.RejoinAi.Value)
                 Group("Rejoin help on the raid host", true, () => RejoinHost.Apply(h, Settings.RejoinCleanCopy.Value, Settings.RejoinTraps.Value, Settings.RejoinAi.Value), false);
             if (_off.Contains("Rejoin help on the raid host"))
@@ -124,10 +130,13 @@ namespace GroveCoopFixes
             Group("Headless crash report (frees the players)", IsHeadless, () => HeadlessCrash.ApplyMarker(), false);
             Group("Cancel raid", true, () => RaidCancel.Apply(h, IsHeadless), true);
             Group("Save rescue", player, () => SaveRescue.Apply(h, gameObject), true);
+            Fix("Black screen during a rejoin", Settings.RejoinScreen, player, () => RejoinCover.Create(gameObject));
+            Fix("Keep raid stats after a rejoin", Settings.RejoinStats, player, () => RaidStats.Apply(h, gameObject));
             // 4. game fixes
             Fix("Free finished raids from memory", Settings.MenuMemory, player, () => MenuMemory.Apply());
             Fix("Scope error guard", Settings.ScopeGuard, player, () => OpticGuard.Apply(h));
             Fix("Stuck item icon guard", Settings.IconGuard, player, () => DragGuard.Apply(h));
+            Fix("No gun left drawn on bodies", Settings.BodyGun, player, () => BodyModelGuard.Apply(h));
             // 5. extras
             if (player) Guarded("network display", () => NetHud.Create(gameObject));
             Guarded("notices", () => Notices.Create(gameObject, h));
@@ -135,9 +144,9 @@ namespace GroveCoopFixes
 
             _active = true;
             var where = IsHeadless ? "headless" : "player";
-            Settings.Status.Value = (tested ? "" : "UNTESTED VERSION - ") + $"Active ({where}): {_on.Count} fixes on" +
+            Settings.Status.Value = (tested ? "" : "UNTESTED VERSION - ") + $"v{DisplayVersion} active ({where}): {_on.Count} fixes on" +
                                     (_off.Count > 0 ? $", {_off.Count} off" : "") + $". Tested on SPT {TestedSpt} + Fika {TestedFika}.";
-            Log.LogInfo($"{ModName} {ModVersion} active on this {where} PC: {_on.Count} on ({string.Join(", ", _on)})" +
+            Log.LogInfo($"{ModName} {DisplayVersion} active on this {where} PC: {_on.Count} on ({string.Join(", ", _on)})" +
                         (_off.Count > 0 ? $"; off: {string.Join(", ", _off)}" : "") + ".");
         }
 
@@ -192,12 +201,15 @@ namespace GroveCoopFixes
             if (RaidCancel.Enabled) StartCoroutine(RaidCancel.Run());
             if (ReviveBodyFix.Enabled) StartCoroutine(ReviveBodyFix.Run());
             if (MenuMemory.Enabled) StartCoroutine(MenuMemory.Run());
+            if (RejoinMovement.Enabled) StartCoroutine(RejoinMovement.Run());
         }
 
         private void Update()
         {
             if (!_active) return;
             Guarded("stuck action check", BusyActions.Tick);
+            Guarded("auto unstuck", AutoUnstuck.Tick);
+            Guarded("shared item lock", ContainerLock.Tick);
             Guarded("co-op loading", CoopLoading.Tick);
             if (!_serverShown && (ServerPart.Available || ServerPart.Missing))
             {
@@ -330,8 +342,15 @@ namespace GroveCoopFixes
 
         internal static ConfigEntry<bool> ShowPing, ShowCard;
 
-        internal static ConfigEntry<bool> NetworkGuard, StuckActions, SplitIds, ReviveBody, CoopLoading, LoadingFreeze, WeatherHold,
-            CrashWait, RejoinCleanCopy, RejoinTraps, RejoinAi, MenuMemory, ScopeGuard, IconGuard;
+        internal static ConfigEntry<bool> NetworkGuard, StuckActions, AutoUnstuck, SplitIds, LockShared, ReviveBody, CoopLoading, LoadingFreeze, WeatherHold,
+            CrashWait, RejoinCleanCopy, RejoinTraps, RejoinAi, RejoinLootClean, RejoinMovement, RejoinScreen, RejoinStats, MenuMemory, ScopeGuard, IconGuard, BodyGun;
+
+        internal static ConfigEntry<KeyboardShortcut> UnstuckKey;
+        internal static ConfigEntry<bool> DesyncHint;
+
+        internal static readonly KeyboardShortcut DefaultUnstuckShortcut =
+            new KeyboardShortcut(UnityEngine.KeyCode.RightArrow, UnityEngine.KeyCode.LeftAlt);
+
 
         // what comes back when a personal fix is off (said once when it is switched off)
         internal static readonly Dictionary<string, string> Risk = new Dictionary<string, string>();
@@ -340,6 +359,7 @@ namespace GroveCoopFixes
         private const string CancelSection = "1. Cancel raid";
         private const string NetSection = "2. Network display";
         private const string FixSection = "3. Fix switches (advanced)";
+        private const string UnstuckSection = "4. Auto Unstuck";
 
         private static ConfigFile _config;
         private static int _lineOrder = 900;
@@ -390,6 +410,19 @@ namespace GroveCoopFixes
                 new ConfigDescription("On the raid summary: that raid's average ping, jitter, packet loss and a ping graph. Works at once.", null,
                     new ConfigurationManagerAttributes { Order = 1 }));
 
+            UnstuckKey = c.Bind(UnstuckSection, "Manual Unstuck shortcut", DefaultUnstuckShortcut,
+                new ConfigDescription("Backup shortcut (default Left Alt + Right Arrow) to clear stuck hands/pickup manually while protecting active reloads under 6 seconds. Automatic unstuck always stays ON.", null,
+                    new ConfigurationManagerAttributes { Order = 2, Browsable = !Plugin.IsHeadless }));
+            if (UnstuckKey.Value.MainKey == UnityEngine.KeyCode.F13)
+            {
+                UnstuckKey.Value = DefaultUnstuckShortcut;
+                c.Save();
+                Plugin.Log.LogInfo("Auto Unstuck: cleared saved phantom F13 shortcut back to Left Alt + Right Arrow.");
+            }
+            DesyncHint = c.Bind(UnstuckSection, "Warn when the game looks out of sync", true,
+                new ConfigDescription("Show a reminder to open Escape -> FORCE REJOIN when the host refuses several actions or auto unstuck stops retrying.", null,
+                    new ConfigurationManagerAttributes { Order = 1, Browsable = !Plugin.IsHeadless }));
+
             var order = 100;
             ConfigEntry<bool> Switch(string name, string what, string risk, bool headlessOnly = false)
             {
@@ -406,8 +439,12 @@ namespace GroveCoopFixes
                 "items, bodies and other players' actions may go out of sync on your screen");
             StuckActions = Switch("Clear stuck inventory actions", "An inventory action that never finished is cleared after a while, so hands/looting work again.",
                 "stuck hands and items you can't pick up may come back");
+            AutoUnstuck = Switch("Auto Unstuck", "Stops aiming-animation crashes, clears locks right when the host refuses an action, and unsticks broken hands/pickup states automatically (reloads, meds, surgery and AI are protected).",
+                "rejected weapon swaps or pickup states may leave your hands stuck");
             SplitIds = Switch("Same item id for stack splits", "Another player's stack split gets the same item id on every PC.",
                 "other players' split stacks may look wrong on your screen");
+            LockShared = Switch("Lock shared items while a magazine is loaded or unloaded", "Two players can no longer load/unload the same thing in a shared bag, body or container at the same moment, and a bag cannot be picked up while someone works inside it. The raid host decides who is first; if it does not answer, nothing changes.",
+                "two players doing the same thing in a shared bag at once can leave one of them with stuck hands or a ghost backpack");
             ReviveBody = Switch("Revived teammate body", "A revived teammate no longer turns invisible / silent on other screens (only matters when Fika's revive is on).",
                 "revived teammates may turn invisible on your screen");
             CoopLoading = Switch("Faster co-op loading", "Loading work runs every frame until the raid starts (co-op loot loading took minutes).",
@@ -424,12 +461,22 @@ namespace GroveCoopFixes
                 "when you host, a rejoined teammate may die on traps the group made safe");
             RejoinAi = Switch("AI sees a rejoined player", "Raid host: the AI treats a rejoined player as an enemy again.",
                 "when you host, the AI may ignore a rejoined teammate");
+            RejoinLootClean = Switch("Clean loot list for a rejoining player", "Raid host: strips ghost loose item IDs already carried by living players and duplicate container IDs when sending world loot.",
+                "a rejoining teammate may hit duplicate item ID errors");
+            RejoinMovement = Switch("Movement reset for a rejoining player", "Fixes rejoined player snapshotter resets when health bars are missing and clears stale host movement buffers after 3 s.",
+                "a rejoined teammate may freeze on the raid host");
+            RejoinScreen = Switch("Black screen during a rejoin", "From the FORCE REJOIN / REJOIN click until the loading screen, a black 'Rejoining your raid...' screen covers the main menu so nothing can be clicked in between (closes by itself after 2 minutes at most).",
+                "the main menu shows for a few seconds during a rejoin");
+            RejoinStats = Switch("Keep raid stats after a rejoin", "Kills, kill list, XP, distance, looted money and time in raid from before a rejoin still count in the raid summary (saved every 5 s on this PC). Quests are not touched.",
+                "the raid summary after a rejoin only shows what happened after the rejoin");
             MenuMemory = Switch("Free finished raids from memory", "Finished raids are released from memory (the game kept every raid until it was closed).",
                 "memory use may grow with every raid until you restart the game");
             ScopeGuard = Switch("Scope error guard", "A scope error in the menu can no longer stop the next raid from loading.",
                 "a raid may fail to load with 'Local game matching failed'");
             IconGuard = Switch("Stuck item icon guard", "No item icon stuck in the middle of the screen after moving/merging stacks.",
                 "an item icon may get stuck in the middle of your screen");
+            BodyGun = Switch("No gun left drawn on bodies", "A gun taken from a body is no longer still drawn on its back or sling. The game could finish loading the gun picture after the gun was already taken.",
+                "a gun you took from a body may still show on that body");
         }
     }
 

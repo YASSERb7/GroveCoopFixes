@@ -67,6 +67,7 @@ namespace GroveCoopFixes
                     Plugin.Log.LogWarning("BACK TO MENU: Fika changed (_hasSaved not found) - not possible, Alt+F4 still works.");
                     return false;
                 }
+                RaidStats.Instance?.FreezeForRejoin();   // kills/XP/time so far come back after the rejoin
                 saved.SetValue(game, true);   // Fika: "already saved" -> no raid result is sent
                 _passUntil = UnityEngine.Time.unscaledTime + 60f;
                 Plugin.Log.LogWarning($"BACK TO MENU / FORCE REJOIN - leaving the raid on {Comfort.Common.Singleton<GameWorld>.Instance?.LocationId} without ending it on the server.");

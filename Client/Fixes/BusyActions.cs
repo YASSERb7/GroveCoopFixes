@@ -4,6 +4,7 @@ using System.Linq;
 using Comfort.Common;
 using EFT;
 using EFT.InventoryLogic;
+using EFT.InventoryLogic.Operations;
 using Fika.Core.Modding;
 using Fika.Core.Modding.Events;
 using HarmonyLib;
@@ -77,8 +78,110 @@ namespace GroveCoopFixes
             e is SetInHandsEventArgs || e is RemoveFromHandsEventArgs || e is InOutHandsProcessEventArgs;
 
         // Things that really take long: loading/unloading a magazine, examining, healing (draining a med item).
-        private static bool IsLong(ItemEventArgs e) =>
+        internal static bool IsLong(ItemEventArgs e) =>
             e is LoadMagazineEventArgs || e is UnloadMagazineEventArgs || e is ExamineItemEventArgs || e is DrainItemEventArgs;
+
+        internal static bool HasFreshOrLongAction(ItemController controller, float withinSeconds)
+        {
+            var events = controller?.ActiveEvents;
+            if (events == null || events.Count == 0) return false;
+            var now = Time.realtimeSinceStartup;
+            lock (Live)
+            {
+                for (var i = 0; i < events.Count; i++)
+                {
+                    var e = events[i];
+                    if (e == null) continue;
+                    if (IsLong(e) || e is FireOperationEventArgs || e is RepairMalfunctionEventArgs) return true;
+                    if (Live.TryGetValue(e, out var entry) && now - entry.Since < withinSeconds) return true;
+                }
+            }
+            return false;
+        }
+
+        internal static bool HasLongOrCombatAction(ItemController controller)
+        {
+            var events = controller?.ActiveEvents;
+            if (events == null || events.Count == 0) return false;
+            for (var i = 0; i < events.Count; i++)
+            {
+                var e = events[i];
+                if (e != null && (IsLong(e) || e is FireOperationEventArgs || e is RepairMalfunctionEventArgs))
+                    return true;
+            }
+            return false;
+        }
+
+        internal static HashSet<Item> SnapshotItems(EFT.InventoryLogic.Operations.AbstractOperation op)
+        {
+            var opItems = new HashSet<Item>();
+            if (op == null) return opItems;
+            try
+            {
+                if (op.Items != null)
+                    foreach (var item in op.Items)
+                        if (item != null) opItems.Add(item);
+            }
+            catch
+            {
+                // best effort before operation disposal
+            }
+            return opItems;
+        }
+
+        internal static int ClearForRejected(ItemController controller, EFT.InventoryLogic.Operations.AbstractOperation rejectedOp, HashSet<Item> preCapturedItems = null)
+        {
+            if (controller?.ActiveEvents == null || rejectedOp == null) return 0;
+            var opItems = preCapturedItems ?? SnapshotItems(rejectedOp);
+            var allowRejectedMag = rejectedOp is LoadMagOperation || rejectedOp is UnloadMagOperation;
+            return ClearMatching(controller, e =>
+                (allowRejectedMag && IsMatchingMagEvent(e, opItems)) ||
+                (!IsLong(e) && (IsHands(e) || (e.Item != null && opItems.Contains(e.Item)))),
+                0f, "host rejected operation");
+        }
+
+        private static bool IsMatchingMagEvent(ItemEventArgs e, HashSet<Item> opItems)
+        {
+            if (opItems == null || opItems.Count == 0) return false;
+            if (e is LoadMagazineEventArgs lme)
+                return (lme.Item != null && opItems.Contains(lme.Item)) || (lme.TargetItem != null && opItems.Contains(lme.TargetItem));
+            if (e is UnloadMagazineEventArgs ume)
+                return (ume.Item != null && opItems.Contains(ume.Item))
+                    || (ume.TargetItem != null && opItems.Contains(ume.TargetItem))
+                    || (ume.FromItem != null && opItems.Contains(ume.FromItem));
+            return false;
+        }
+
+        internal static int ClearStuckNonLong(ItemController controller, float minAgeSeconds) =>
+            ClearMatching(controller, e => !IsLong(e) && !(e is FireOperationEventArgs) && !(e is RepairMalfunctionEventArgs), minAgeSeconds, "auto unstuck");
+
+        internal static int ClearDanglingHands(ItemController controller) =>
+            ClearMatching(controller, IsHands, 0f, "host refused hands change");
+
+        private static int ClearMatching(ItemController controller, Func<ItemEventArgs, bool> match, float minAgeSeconds, string why)
+        {
+            if (controller?.ActiveEvents == null) return 0;
+            var now = Time.realtimeSinceStartup;
+            var before = _cleared;
+            var candidates = new List<ItemEventArgs>();
+            var events = controller.ActiveEvents;
+            lock (Live)
+            {
+                for (var i = 0; i < events.Count; i++)
+                {
+                    var e = events[i];
+                    if (e == null || !match(e)) continue;
+                    if (!Live.TryGetValue(e, out var entry))
+                    {
+                        entry = new Entry { Owner = controller, Since = now };
+                        Live[e] = entry;
+                    }
+                    if (now - entry.Since >= minAgeSeconds) candidates.Add(e);
+                }
+            }
+            foreach (var e in candidates) Clear(e, now, why);
+            return _cleared - before;
+        }
 
         private static float LimitFor(ItemEventArgs e)
         {

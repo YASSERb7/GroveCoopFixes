@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Reflection;
 using Comfort.Common;
 using EFT;
 using EFT.UI;
@@ -59,7 +60,7 @@ namespace GroveCoopFixes
                 if (!minimized)
                 {
                     if (existing != null) existing.gameObject.SetActive(false);
-                    caption?.RestoreResume();   // the normal menu keeps the game's own layout
+                    caption?.RestoreLayout();   // the normal menu keeps the game's own layout
                     return;
                 }
                 DefaultUIButton button;
@@ -67,16 +68,17 @@ namespace GroveCoopFixes
                 {
                     var copy = UnityEngine.Object.Instantiate(leave.gameObject, parent, false);
                     copy.name = Name;
-                    copy.transform.SetSiblingIndex(leave.transform.GetSiblingIndex() + 1);
                     button = copy.GetComponent<DefaultUIButton>();
                     button.OnClick.RemoveAllListeners();
                     button.OnClick.AddListener(OnClicked);
                     caption = copy.AddComponent<Caption>();
+                    caption.BindButton(button);
                     SetWord(button, "FORCE REJOIN");
                 }
                 else
                 {
                     button = existing.GetComponent<DefaultUIButton>();
+                    caption?.BindButton(button);
                 }
                 button.gameObject.SetActive(true);
                 var why = WhyNot();
@@ -86,8 +88,7 @@ namespace GroveCoopFixes
                 {
                     caption.Text = why == null ? "May fix a desync: reloads the raid from the host" : why;
                     caption.Allowed = why == null;
-                    // The buttons here are placed by hand (no layout group): FORCE REJOIN goes one button-gap under LEAVE
-                    // GAME, and RESUME moves down by the same gap, so the spacing stays even.
+                    // Order top-to-bottom: RESUME -> FORCE REJOIN -> DISCONNECT, keeping the exact game spacing.
                     caption.Place(leave.transform, resume != null ? resume.transform : null);
                 }
             }
@@ -141,7 +142,10 @@ namespace GroveCoopFixes
             {
                 _autoRejoinUntil = -1f;
                 RaidLock.Notify("FORCE REJOIN failed - nothing changed, you are still in the raid.");
+                return;
             }
+            // Black "Rejoining" screen from now until the loading screen: the main menu never shows in between.
+            RejoinCover.Show("Rejoining your raid");
         }
 
         private static void SetWord(DefaultUIButton button, string word)
@@ -160,52 +164,115 @@ namespace GroveCoopFixes
         // Small line under the button: what it does, or why it is grey.
         private sealed class Caption : MonoBehaviour
         {
+            private static readonly FieldInfo HeaderField = AccessTools.Field(typeof(DefaultUIButton), "_headerLabel");
+
             internal string Text = "";
             internal bool Allowed;
             private GUIStyle _style;
-            private Transform _resume;
-            private Vector3 _resumeHome;
-            private bool _resumeKnown;
-            private TMP_Text[] _labels;
+            private Transform _leave, _resume;
+            private Vector3 _leaveHome, _resumeHome;
+            private int _leaveSibling, _resumeSibling;
+            private bool _layoutKnown;
+            private TMP_Text _headerLabel;
+            private TMP_Text[] _otherLabels;
+            private CanvasGroup[] _canvasGroups;
 
-            // the orange of Fika's "Welcome to Fika" banner; greyed when the button is not available
-            private static readonly Color Amber = new Color(0.86f, 0.47f, 0.13f, 1f);
-            private static readonly Color AmberDim = new Color(0.86f, 0.47f, 0.13f, 0.42f);
+            // Crisp Tarkov orange matching the menu text weight (never muddy or double-rendered over _sizeLabel).
+            private static readonly Color CleanOrange = new Color(1f, 0.56f, 0.14f, 1f);
+            private static readonly Color HostOrange = new Color(0.95f, 0.54f, 0.18f, 0.88f);
+            private static readonly Color HiddenSize = new Color(1f, 1f, 1f, 0f);
+
+            internal void BindButton(DefaultUIButton button)
+            {
+                if (button == null) return;
+                _headerLabel = HeaderField?.GetValue(button) as TMP_Text;
+                if (_headerLabel == null) _headerLabel = GetComponentInChildren<TMP_Text>(true);
+                var all = GetComponentsInChildren<TMP_Text>(true);
+                _otherLabels = all.Where(t => t != null && !ReferenceEquals(t, _headerLabel)).ToArray();
+                _canvasGroups = GetComponentsInChildren<CanvasGroup>(true);
+            }
 
             internal void Place(Transform leave, Transform resume)
             {
-                if (resume != null && !_resumeKnown)
+                if (leave == null) return;
+                if (!_layoutKnown)
                 {
+                    _leave = leave;
+                    _leaveHome = leave.localPosition;
+                    _leaveSibling = leave.GetSiblingIndex();
                     _resume = resume;
-                    _resumeHome = resume.localPosition;
-                    _resumeKnown = true;
+                    if (resume != null)
+                    {
+                        _resumeHome = resume.localPosition;
+                        _resumeSibling = resume.GetSiblingIndex();
+                    }
+                    _layoutKnown = true;
                 }
-                var leavePos = leave.localPosition;
-                var gap = _resumeKnown ? leavePos.y - _resumeHome.y : 0f;
+
+                var hasResume = _resume != null;
+                var topY = hasResume ? Math.Max(_leaveHome.y, _resumeHome.y) : _leaveHome.y;
+                var gap = hasResume ? Mathf.Abs(_leaveHome.y - _resumeHome.y) : 0f;
                 if (gap < 20f) gap = Mathf.Max(60f, ((leave as RectTransform)?.rect.height ?? 60f) * 1.6f);
-                transform.localPosition = new Vector3(leavePos.x, leavePos.y - gap, leavePos.z);
-                if (_resumeKnown) _resume.localPosition = new Vector3(_resumeHome.x, leavePos.y - 2f * gap, _resumeHome.z);
+
+                if (hasResume)
+                {
+                    _resume.localPosition = new Vector3(_resumeHome.x, topY, _resumeHome.z);
+                    transform.localPosition = new Vector3(_leaveHome.x, topY - gap, _leaveHome.z);
+                    _leave.localPosition = new Vector3(_leaveHome.x, topY - 2f * gap, _leaveHome.z);
+
+                    var firstIdx = Math.Min(_resumeSibling, _leaveSibling);
+                    _resume.SetSiblingIndex(firstIdx);
+                    transform.SetSiblingIndex(firstIdx + 1);
+                    _leave.SetSiblingIndex(firstIdx + 2);
+                }
+                else
+                {
+                    transform.localPosition = new Vector3(_leaveHome.x, _leaveHome.y - gap, _leaveHome.z);
+                }
             }
 
-            internal void RestoreResume()
+            internal void RestoreLayout()
             {
-                if (_resumeKnown && _resume != null) _resume.localPosition = _resumeHome;
+                if (!_layoutKnown) return;
+                if (_resume != null)
+                {
+                    _resume.localPosition = _resumeHome;
+                    _resume.SetSiblingIndex(_resumeSibling);
+                }
+                if (_leave != null)
+                {
+                    _leave.localPosition = _leaveHome;
+                    _leave.SetSiblingIndex(_leaveSibling);
+                }
             }
 
             private void OnDisable()
             {
-                RestoreResume();
+                RestoreLayout();
             }
 
-            // after the button's own hover / state colours: our colour wins
+            // Color ONLY _headerLabel and keep the sizing twin (_sizeLabel) invisible so the text stays crisp and un-doubled.
             private void LateUpdate()
             {
                 try
                 {
-                    if (_labels == null || _labels.Length == 0) _labels = GetComponentsInChildren<TMP_Text>(true);
-                    var c = Allowed ? Amber : AmberDim;
-                    foreach (var l in _labels)
-                        if (l != null && l.color != c) l.color = c;
+                    if (_otherLabels != null)
+                    {
+                        for (var i = 0; i < _otherLabels.Length; i++)
+                            if (_otherLabels[i] != null && _otherLabels[i].color != HiddenSize) _otherLabels[i].color = HiddenSize;
+                    }
+
+                    if (_canvasGroups != null)
+                    {
+                        for (var i = 0; i < _canvasGroups.Length; i++)
+                            if (_canvasGroups[i] != null && _canvasGroups[i].alpha < 0.99f) _canvasGroups[i].alpha = 1f;
+                    }
+
+                    if (_headerLabel != null)
+                    {
+                        var c = Allowed ? CleanOrange : HostOrange;
+                        if (_headerLabel.color != c) _headerLabel.color = c;
+                    }
                 }
                 catch
                 {
